@@ -22,6 +22,7 @@ form.add{display:grid;grid-template-columns:1fr 1fr;gap:8px}form.add .w{grid-col
 .warn i{background:var(--warn)}.bad i{background:var(--bad)}.tag{font-weight:600;font-size:13px}.bad .tag{color:var(--bad)}.warn .tag{color:var(--warn)}
 .cat{padding:8px 0;border-top:1px solid var(--line)}.alert{background:var(--badbg);border-color:var(--bad)}
 .n{font-variant-numeric:tabular-nums;white-space:nowrap}.scroll{overflow-x:auto}
+td.fc{font-style:italic;color:var(--mut,#888)}td.over,th.over{background:var(--badbg);color:var(--bad);font-weight:700}
 table{border-collapse:collapse;font-size:13px;width:100%}td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:var(--card)}
 .mov{padding:7px 0;border-top:1px solid var(--line)}
@@ -58,12 +59,36 @@ function persist(){
 }
 const saveCfg=persist, saveMonth=persist;
 const valid=d=>d&&d.config&&Array.isArray(d.config.cats)&&Array.isArray(d.config.rec)&&(!d.months||Object.values(d.months).every(Array.isArray));
+const due=(y,m,g)=>iso(new Date(y,m,Math.min(g,new Date(y,m+1,0).getDate())));
+const step=r=>due(+r.next.slice(0,4),+r.next.slice(5,7)-1+(r.f||1),r.g);
+const mIdx=k=>+k.slice(0,4)*12+ +k.slice(5,7);
+const registered=(r,k)=>items(k).some(x=>x.c===r.c&&x.n.toLowerCase().includes(r.n.toLowerCase()));
+const inMonth=(r,k)=>(!r.next||(mIdx(k)-mIdx(r.next))%(r.f||1)===0)&&(!r.end||k<=r.end.slice(0,7));
+// importi previsti (non salvati) per il mese k
+const planned=k=>cfg.rec.filter(r=>{if(!r.next||k<r.next.slice(0,7)||!inMonth(r,k)||registered(r,k))return false;const d=due(+k.slice(0,4),+k.slice(5,7)-1,r.g);return !r.end||d<=r.end});
+// inserisce le ricorrenti scadute; r.next = prossima data prevista
+function autoRec(){
+  if(!ready) return 0;
+  const now=iso(new Date()), start=now<'2027-01-01'?'2027-01-01':now;
+  let n=0, changed=false;
+  cfg.rec.forEach((r,i)=>{
+    if(!r.next){const y=+start.slice(0,4),m=+start.slice(5,7)-1;r.next=due(y,m,r.g);if(r.next<start)r.next=due(y,m+1,r.g);changed=true}
+    while(r.next<=now&&(!r.end||r.next<=r.end)){
+      const k=r.next.slice(0,7);
+      if(!registered(r,k)){months[k]=[...items(k),{id:'r'+Date.now().toString(36)+i+k,d:r.next,n:r.n,c:r.c,a:r.a}];n++}
+      r.next=step(r);changed=true;
+    }
+  });
+  if(changed) persist();
+  return n;
+}
+function runRec(){const n=autoRec();if(n){render();toast(n===1?'1 spesa ricorrente inserita':n+' spese ricorrenti inserite')}}
 function load(){
   try{
     const s=localStorage.getItem(KEY);
     const d=s?JSON.parse(s):{months:{},config:JSON.parse(JSON.stringify(DEFAULT))};
     if(!valid(d)) throw 0;
-    months=d.months||{};cfg=d.config;ready=true;render();
+    months=d.months||{};cfg=d.config;ready=true;render();runRec();
   }catch(e){$('#status').textContent='Impossibile leggere i dati salvati. Non inserire nulla e chiedi assistenza.'}
 }
 async function exportBackup(){
@@ -85,7 +110,7 @@ async function pick(file){
 }
 function applyImport(){
   if(incoming.months) months=incoming.months;
-  cfg=incoming.config;incoming=null;persist();render();toast('File caricato.');
+  cfg=incoming.config;incoming=null;persist();render();toast('File caricato.');runRec();
 }
 // un solo promemoria, a partire dal 1° luglio 2027
 const BKDAL=new Date(2027,6,1), BKFATTO='budget-promemoria-fatto';
@@ -128,7 +153,8 @@ function viewMese(){
   <select id="c" class="w" aria-label="Categoria">${catOptions(e?e.c:'🍲 Cibo/Spesa')}</select>
   <input id="n" class="w" placeholder="Nome (facoltativo)" aria-label="Nome" value="${e?esc(e.n):''}">
   <button class="pri ${e?'':'w'}">${e?'Salva':'Aggiungi'}</button>${e?'<button type="button" data-act="cancel">Annulla</button>':''}</form></div>`;
-  if(cfg.rec.length) h+=`<div class="card"><h2>Spese ricorrenti</h2>${cfg.rec.map((r,i)=>{const done=items(cur).some(x=>x.c===r.c&&x.n.toLowerCase().includes(r.n.toLowerCase()));return `<div class="row cat"><div class="g">${esc(r.n)} <span class="mut">giorno ${r.g}</span></div><span class="n">${eur(r.a)}</span><button data-act="rec" data-i="${i}">${done?'✓ Registrata':'Registra'}</button></div>`}).join('')}</div>`;
+  const recM=cfg.rec.map((r,i)=>[r,i]).filter(([r])=>inMonth(r,cur)||registered(r,cur));
+  if(recM.length) h+=`<div class="card"><h2>Spese ricorrenti</h2>${recM.map(([r,i])=>`<div class="row cat"><div class="g">${esc(r.n)} <span class="mut">giorno ${r.g}</span></div><span class="n">${eur(r.a)}</span><button data-act="rec" data-i="${i}">${registered(r,cur)?'✓ Registrata':'Registra'}</button></div>`).join('')}</div>`;
   h+=`<div class="card"><h2>Movimenti (${items(cur).length})</h2><input id="q" type="search" placeholder="Cerca per nome (tutti i mesi)" aria-label="Cerca spesa per nome" value="${esc(q)}" style="width:100%"><div id="list">${movList()}</div></div>`;
   h+=`<div class="kpi"><div><span class="mut">Entrate</span><b>${eur(inc)}</b></div><div><span class="mut">Uscite</span><b>${eur(out)}</b></div><div><span class="mut">Netto</span><b style="color:var(--${inc-out<0?'bad':'ok'})">${eur(inc-out)}</b></div></div>`;
   if(over.length){const hid=alertHidden;h+=`<div class="card alert"><div class="row"><h2 class="g" style="margin:0">⚠️ Budget superato in ${over.length} ${over.length>1?'categorie':'categoria'}</h2><button data-act="alert" aria-expanded="${!hid}">${hid?'Mostra':'Nascondi'}</button></div>${hid?'':over.map(c=>`<div>${esc(c.n)}: <b class="n">+${eur(spent(cur,c.n)-c.b)}</b></div>`).join('')}</div>`}
@@ -140,27 +166,71 @@ function viewMese(){
   return h;
 }
 
+let forecast=false;
+const fmt=v=>v.toFixed(2).replace('.',',');
 function yearRows(){
   const y=cur.slice(0,4), ms=MESI.map((_,i)=>y+'-'+String(i+1).padStart(2,'0'));
-  const active=ms.filter(m=>total(m,t=>t!=='E')>0).length||1;
-  const row=(l,vals,bold,b)=>`<tr${bold?' style="font-weight:700"':''}><td>${esc(l)}</td>${vals.map(v=>`<td style="${b&&v>b?'color:var(--bad);font-weight:700':''}">${v?v.toFixed(2).replace('.',','):'–'}</td>`).join('')}<td>${r2(vals.reduce((a,c)=>a+c,0)).toFixed(2).replace('.',',')}</td><td>${(vals.reduce((a,c)=>a+c,0)/active).toFixed(2).replace('.',',')}</td></tr>`;
+  const plan=ms.map(m=>forecast?planned(m):[]);
+  const sum=a=>r2(a.reduce((x,v)=>x+v,0));
+  const real=(i,f)=>total(ms[i],f), add=(i,f)=>sum(plan[i].filter(r=>f(type(r.c),r.c)).map(r=>r.a));
+  const overM=new Set();
+  const active=ms.filter((m,i)=>real(i,t=>t!=='E')+add(i,t=>t!=='E')>0).length||1;
+  const row=(l,vals,extra,bold,b)=>`<tr${bold?' style="font-weight:700"':''}><td>${esc(l)}</td>${vals.map((v,i)=>{const over=b&&v>b+.001;if(over&&forecast)overM.add(i);return `<td class="${over&&forecast?'over':extra[i]?'fc':''}"${over&&!forecast?' style="color:var(--bad);font-weight:700"':''}>${v?fmt(v):'–'}</td>`}).join('')}<td>${fmt(sum(vals))}</td><td>${fmt(sum(vals)/active)}</td></tr>`;
+  const line=(l,f,bold,b)=>{const extra=ms.map((_,i)=>add(i,f));return row(l,ms.map((m,i)=>r2(sum(items(m).filter(x=>f(type(x.c),x.c)).map(x=>x.a))+extra[i])),extra,bold,b)};
   let h='';
   for(const [t,l] of [['E','Entrate'],['N','Necessità'],['X','Extra']]){
-    h+=cfg.cats.filter(c=>c.t===t).map(c=>row(c.n,ms.map(m=>spent(m,c.n)),false,t==='E'?0:c.b)).join('')+row('Totale '+l,ms.map(m=>total(m,x=>x===t)),true);
+    h+=cfg.cats.filter(c=>c.t===t).map(c=>line(c.n,(_,n)=>n===c.n,false,t==='E'?0:c.b)).join('')+line('Totale '+l,x=>x===t,true);
   }
-  h+=row('Netto',ms.map(m=>r2(total(m,t=>t==='E')-total(m,t=>t!=='E'))),true);
-  return `<div class="card"><h2>Anno ${y}</h2><div class="mut">In rosso i mesi oltre il budget attuale. Scorri di lato.</div><div class="scroll"><table><tr><th>Categoria</th>${MESI.map(m=>`<th>${m}</th>`).join('')}<th>Totale</th><th>Media</th></tr>${h}</table></div></div>`;
+  const ex=ms.map((_,i)=>plan[i].length);
+  h+=row('Netto',ms.map((m,i)=>r2(real(i,t=>t==='E')+add(i,t=>t==='E')-real(i,t=>t!=='E')-add(i,t=>t!=='E'))),ex,true);
+  return `<div class="card"><div class="row"><h2 class="g">Anno ${y}</h2><button data-act="forecast" aria-pressed="${forecast}">Previsione: ${forecast?'ON':'OFF'}</button></div><div class="mut">${forecast?'In corsivo i valori che includono ricorrenti previste. Evidenziati i mesi oltre budget.':'In rosso i mesi oltre il budget attuale.'} Scorri di lato.</div><div class="scroll"><table><tr><th>Categoria</th>${MESI.map((m,i)=>`<th class="${overM.has(i)?'over':''}">${m}</th>`).join('')}<th>Totale</th><th>Media</th></tr>${h}</table></div></div>`;
 }
 
+let cedit=null;
+function catManager(){
+  const L={N:'Necessità',X:'Extra',E:'Entrate'};
+  return `<div class="card"><h2>Gestisci categorie</h2>${cfg.cats.map((c,i)=>{
+    if(i!==cedit) return `<div class="row cat"><div class="g">${esc(c.n)} <span class="mut">${L[c.t]}</span></div><button data-act="cedit" data-i="${i}" aria-label="Modifica ${esc(c.n)}">✎</button></div>`;
+    const used=Object.values(months).flat().filter(x=>x.c===c.n).length+cfg.rec.filter(r=>r.c===c.n).length;
+    return `<div class="cat"><div class="add"><input id="ce-n" class="w" aria-label="Nome" value="${esc(c.n)}"><select id="ce-t" aria-label="Tipo">${Object.entries(L).map(([t,l])=>`<option value="${t}" ${t===c.t?'selected':''}>${l}</option>`).join('')}</select><button class="pri" data-act="csave">Salva</button><button data-act="ccancel">Annulla</button></div>
+    ${used?`<div class="mut" style="margin-top:8px">Se elimini, sposta ${used} voci (spese e ricorrenti) in:</div><select id="ce-d" style="width:100%"><option value="">Scegli categoria</option>${cfg.cats.filter((x,j)=>j!==i).map(x=>`<option value="${esc(x.n)}">${esc(x.n)}</option>`).join('')}</select>`:''}
+    <button data-act="cdel" style="margin-top:8px">Elimina categoria</button></div>`}).join('')}</div>`;
+}
+function moveCat(from,to){
+  for(const x of Object.values(months).flat()) if(x.c===from) x.c=to;
+  for(const r of cfg.rec) if(r.c===from) r.c=to;
+}
+let redit=null;
+const FREQ={1:'Ogni mese',2:'Ogni 2 mesi',3:'Ogni 3 mesi',6:'Ogni 6 mesi',12:'Ogni anno'};
+const itd=d=>d.split('-').reverse().join('/');
+function recCard(){
+  const r=redit===null?null:cfg.rec[redit];
+  return `<div class="card"><h2>Spese ricorrenti</h2>${cfg.rec.map((x,i)=>`<div class="row cat"><div class="g">${esc(x.n)} · ${eur(x.a)}<div class="mut">${FREQ[x.f||1]}, giorno ${x.g}${x.end?' · fino al '+itd(x.end):''}</div></div><button data-act="redit" data-i="${i}" aria-label="Modifica">✎</button><button data-act="delrec" data-i="${i}" aria-label="Rimuovi">✕</button></div>`).join('')}
+  <form id="fr" class="add" style="margin-top:8px"><input id="rn" placeholder="Nome" required value="${r?esc(r.n):''}"><input id="ra" inputmode="decimal" placeholder="Importo €" required value="${r?String(r.a).replace('.',','):''}"><select id="rc">${catOptions(r?r.c:undefined)}</select><select id="rf" aria-label="Ricorrenza">${Object.entries(FREQ).map(([v,l])=>`<option value="${v}" ${r&&(r.f||1)==v?'selected':''}>${l}</option>`).join('')}</select><label class="w mut">${r?'Prossima scadenza':'Prima scadenza'} <input id="rd" type="date" required value="${r?r.next||'':''}"></label><label class="w mut">Data fine (facoltativa) <input id="re" type="date" value="${r&&r.end||''}"></label><button class="pri w">${r?'Salva modifiche':'Aggiungi ricorrente'}</button>${r?'<button type="button" class="w" data-act="rcancel">Annulla</button>':''}</form></div>`;
+}
+function saveRec(a){
+  const d=$('#rd').value, end=$('#re').value, old=redit===null?null:cfg.rec[redit];
+  if(!d) return toast('Scegli la scadenza.');
+  if(end&&end<d) return toast('La data fine precede la scadenza.');
+  const r={n:$('#rn').value.trim(),c:$('#rc').value,a,f:+$('#rf').value,g:+d.slice(8)};
+  if(end) r.end=end;
+  if(old&&old.next===d){r.g=old.g;r.next=d}
+  else{
+    const now=iso(new Date()), start=now<'2027-01-01'?'2027-01-01':now;
+    r.next=d;while(r.next<start)r.next=step(r);
+  }
+  if(old) cfg.rec[redit]=r; else cfg.rec.push(r);
+  redit=null;saveCfg();clearForm();render();runRec();
+}
 function viewBudget(){
   return `<div class="card"><h2>Budget mensile per categoria</h2><div class="mut">I valori iniziali sono proposte basate sulla media 2026: modificali liberamente. 0 = nessun limite.</div>
   ${cfg.cats.map((c,i)=>c.t==='E'?'':`<div class="row cat"><label class="g" for="b${i}">${esc(c.n)}</label><input id="b${i}" data-b="${i}" type="number" min="0" step="5" value="${c.b}" style="width:100px"></div>`).join('')}</div>
+  ${catManager()}
   <div class="card"><h2>Nuova categoria</h2><form id="fc" class="add"><input id="cn" class="w" placeholder="Nome" required><select id="ct"><option value="N">Necessità</option><option value="X">Extra</option><option value="E">Entrate</option></select><button class="pri">Aggiungi</button></form></div>
   <div class="card"><h2>Backup</h2><div class="mut">I dati sono solo su questo telefono. Salva il file fuori dall'app (File/iCloud o Drive).</div>
   <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="pri" data-act="export">Esporta backup</button><label class="mut">Carica file: <input type="file" id="imp" accept=".json,application/json"></label></div>
   ${incoming?`<div class="cat"><b>${incoming.months?'Sostituisce movimenti e impostazioni attuali.':'Sostituisce categorie, limiti e ricorrenti. I movimenti restano.'}</b><div class="row"><button class="pri" data-act="apply">Conferma</button><button data-act="noimport">Annulla</button></div></div>`:''}</div>
-  <div class="card"><h2>Spese ricorrenti</h2>${cfg.rec.map((r,i)=>`<div class="row cat"><div class="g">${esc(r.n)} · ${eur(r.a)} <span class="mut">giorno ${r.g}</span></div><button data-act="delrec" data-i="${i}" aria-label="Rimuovi">✕</button></div>`).join('')}
-  <form id="fr" class="add" style="margin-top:8px"><input id="rn" placeholder="Nome" required><input id="ra" inputmode="decimal" placeholder="Importo €" required><select id="rc">${catOptions()}</select><input id="rg" type="number" min="1" max="31" placeholder="Giorno" required><button class="pri w">Aggiungi ricorrente</button></form></div>
+  ${recCard()}
 `;
 }
 
@@ -181,7 +251,7 @@ const clearForm=()=>{$('#view').innerHTML=''};
 function shift(n){const d=new Date(+cur.slice(0,4),+cur.slice(5)-1+n,1);cur=iso(d).slice(0,7);edit=null;clearForm();render()}
 $('#prev').onclick=()=>shift(-1);$('#next').onclick=()=>shift(1);
 $('#month').onchange=e=>{if(e.target.value){cur=e.target.value;edit=null;clearForm();render()}};
-$('#nav').onclick=e=>{const t=e.target.dataset.tab;if(t){tab=t;edit=null;clearForm();render()}};
+$('#nav').onclick=e=>{const t=e.target.dataset.tab;if(t){tab=t;edit=null;cedit=null;redit=null;clearForm();render()}};
 
 $('#view').addEventListener('submit',e=>{
   e.preventDefault();
@@ -195,7 +265,7 @@ $('#view').addEventListener('submit',e=>{
     cfg.cats.push({n,t:$('#ct').value,b:0});saveCfg();clearForm();render();
   } else {
     const a=num($('#ra').value); if(!(a>0)) return toast('Importo non valido.');
-    cfg.rec.push({n:$('#rn').value.trim(),c:$('#rc').value,a,g:+$('#rg').value});saveCfg();clearForm();render();
+    saveRec(a);
   }
 });
 $('#view').addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;$('#list').innerHTML=movList()}});
@@ -209,12 +279,31 @@ $('#view').addEventListener('click',async e=>{
   const twice=(k,label)=>{if(armed===k){armed=null;return true}armed=k;b.textContent=label;setTimeout(()=>armed=null,4000);return false};
   if(act==='export'){exportBackup()}
   else if(act==='nobk'){reminderDone();render()}
-  else if(act==='apply'){applyImport()}
+  else if(act==='apply'){cedit=null;applyImport()}
+  else if(act==='cedit'){cedit=+i;clearForm();render()}
+  else if(act==='ccancel'){cedit=null;clearForm();render()}
+  else if(act==='csave'){
+    const c=cfg.cats[cedit], n=$('#ce-n').value.trim();
+    if(!n) return toast('Inserisci un nome.');
+    if(cfg.cats.some(x=>x!==c&&x.n===n)) return toast('Categoria già presente.');
+    moveCat(c.n,n);c.n=n;c.t=$('#ce-t').value;cedit=null;persist();clearForm();render();toast('Categoria aggiornata');
+  }
+  else if(act==='cdel'){
+    const c=cfg.cats[cedit], d=$('#ce-d');
+    if(cfg.cats.length<2) return toast('Serve almeno una categoria.');
+    if(d&&!d.value) return toast('Scegli dove spostare le voci.');
+    if(!twice('cdel'+cedit,'Conferma eliminazione')) return;
+    if(d) moveCat(c.n,d.value);
+    cfg.cats.splice(cedit,1);cedit=null;persist();clearForm();render();toast('Categoria eliminata');
+  }
   else if(act==='noimport'){incoming=null;render()}
   else if(act==='edit'){cur=b.dataset.m;edit={m:cur,id};clearForm();render();scrollTo(0,0)}
   else if(act==='cancel'){edit=null;clearForm();render()}
   else if(act==='del'){if(twice('d'+id,'Confermi?')){const m=b.dataset.m;months[m]=items(m).filter(x=>x.id!==id);saveMonth(m);if(edit&&edit.id===id){edit=null;clearForm()}render()}}
-  else if(act==='delrec'){if(twice('r'+i,'Confermi?')){cfg.rec.splice(i,1);saveCfg();render()}}
+  else if(act==='delrec'){if(twice('r'+i,'Confermi?')){cfg.rec.splice(i,1);redit=null;saveCfg();clearForm();render()}}
+  else if(act==='redit'){redit=+i;clearForm();render()}
+  else if(act==='rcancel'){redit=null;clearForm();render()}
+  else if(act==='forecast'){forecast=!forecast;render()}
   else if(act==='rec'){
     const r=cfg.rec[i];
     if(b.textContent.startsWith('✓')&&!twice('g'+i,'Di nuovo?'))return;
@@ -225,6 +314,7 @@ $('#view').addEventListener('click',async e=>{
 });
 
 load();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)runRec()});
 window.addEventListener('storage',load);
 navigator.storage?.persist?.();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
